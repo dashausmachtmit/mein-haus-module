@@ -1,0 +1,14 @@
+{
+  "title": "Mein Haus: Modules",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mein Haus: Modules",
+        "description": "This package adds four modules to the house view. Enter your key there afterwards, under “Einrichten”, “Module”."
+      }
+    },
+    "abort": {
+      "no_house": "Set up “Das Haus macht mit” first. Then you can add the modules."
+    }
+  }
+}

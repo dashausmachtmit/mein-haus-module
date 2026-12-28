@@ -1,0 +1,14 @@
+{
+  "title": "Mein Haus: Module",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mein Haus: Module",
+        "description": "Das Paket öffnet vier weitere Module in „Mein Haus“. Deinen Schlüssel trägst du danach dort unter „Einrichten“, „Module“ ein."
+      }
+    },
+    "abort": {
+      "no_house": "Richte zuerst „Das Haus macht mit“ ein. Danach kannst du die Module hinzufügen."
+    }
+  }
+}
