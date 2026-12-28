@@ -10,6 +10,7 @@ from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 
 from . import (
     Hauszustand,
@@ -169,11 +170,29 @@ def ws_einstellungen(hass, verbindung, nachricht) -> None:
 
     einstellungen = deepcopy(modul.daten["einstellungen"])
     user = verbindung.user
-    einstellungen["ausgenommen"]["entity_id"] = [
-        kennung
-        for kennung in einstellungen["ausgenommen"]["entity_id"]
-        if _lesen(user, kennung)
-    ]
+    # Whoever may save the settings gets all of them, or saving would drop
+    # the hidden ones.
+    if not darf_aendern(modul.haus.rechte(user)):
+        lesbar = {
+            e.device_id
+            for e in er.async_get(hass).entities.values()
+            if e.device_id and _lesen(user, e.entity_id)
+        }
+        ausgenommen = einstellungen["ausgenommen"]
+        ausgenommen["entity_id"] = [
+            kennung
+            for kennung in ausgenommen["entity_id"]
+            if _lesen(user, kennung)
+        ]
+        ausgenommen["device_id"] = [
+            kennung for kennung in ausgenommen["device_id"] if kennung in lesbar
+        ]
+        for feld in ("batterie_abweichend", "batterietyp"):
+            einstellungen[feld] = {
+                kennung: wert
+                for kennung, wert in einstellungen[feld].items()
+                if kennung in lesbar
+            }
 
     verbindung.send_result(
         nachricht["id"],

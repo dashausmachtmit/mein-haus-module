@@ -43,6 +43,15 @@ def ist_melder(entitaet) -> bool:
     return entitaet.domain == "binary_sensor" and entitaet.klasse in MELDER
 
 
+def ist_kritisch(entitaet) -> bool:
+    """Tell whether its loss must never be filed as a mere leftover."""
+    return ist_melder(entitaet) or entitaet.domain in {
+        "alarm_control_panel",
+        "lock",
+        "siren",
+    }
+
+
 def verwendungen(schnappschuss, ids: set[str]) -> list[str]:
     quellen = {
         quelle

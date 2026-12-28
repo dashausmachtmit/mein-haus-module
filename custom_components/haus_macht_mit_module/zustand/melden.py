@@ -64,7 +64,8 @@ class Meldungen:
         return abmelden
 
     @callback
-    def dringend(self, befund: dict) -> None:
+    def notieren(self, befund: dict) -> None:
+        """Leave a note in Home Assistant without raising the alarm."""
         persistent_notification.async_create(
             self.hass,
             "\n\n".join(
@@ -77,6 +78,10 @@ class Meldungen:
             title=befund["titel"],
             notification_id=self._kennung(befund["id"]),
         )
+
+    @callback
+    def dringend(self, befund: dict) -> None:
+        self.notieren(befund)
 
         for funktion in tuple(self.callbacks):
             try:

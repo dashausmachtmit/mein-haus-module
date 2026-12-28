@@ -344,8 +344,18 @@ class Hauszustand:
         ohne_geraet = set(ausnahmen["device_id"])
         ohne_entitaet = set(ausnahmen["entity_id"])
         entitaeten = {}
-        bruecken = {}
         beginn = perf_counter()
+
+        # A child device has a parent instead of a hub it goes through.
+        bruecken = {
+            geraet.id: ueber
+            for geraet in (*geraete.devices, *geraete.child_devices)
+            if (
+                ueber := geraet.parent_device_id
+                if isinstance(geraet, dr.ChildDeviceEntry)
+                else geraet.via_device_id
+            )
+        }
 
         kennungen = set(register.entities)
         kennungen.update(self.hass.states.async_entity_ids())
@@ -355,8 +365,6 @@ class Hauszustand:
             zustand = self.hass.states.get(kennung)
             geraet_id = eintrag.device_id if eintrag else None
             geraet = geraete.async_get(geraet_id) if geraet_id else None
-            if geraet and geraet.via_device_id:
-                bruecken[geraet_id] = geraet.via_device_id
 
             attribute = zustand.attributes if zustand else {}
             ort = self.haus.ort(kennung) or {}
@@ -494,6 +502,7 @@ class Hauszustand:
                 befund
                 for kennung, befund in neu["befunde"].items()
                 if befund["dringend"]
+                and befund["art"] not in RESTE
                 and kennung not in neu["absicht"]
                 and kennung not in neu["gemeldet"]
             ]
@@ -517,6 +526,9 @@ class Hauszustand:
 
             for kennung in set(alt_gemeldet) - set(neu["gemeldet"]):
                 self.meldungen.erledigt(kennung)
+            # The same outage under a new name: swap the note, stay silent.
+            for kennung in set(neu["gemeldet"]) - set(alt_gemeldet):
+                self.meldungen.notieren(neu["befunde"][kennung])
 
             if dringend:
                 gemeldet = set(neu["gemeldet"])
@@ -579,11 +591,10 @@ class Hauszustand:
 
                 if (
                     befund["dringend"]
-                    and befund["art"] in {"geraet_weg", "integration_gestoert"}
                     and (ende is None or ende > heute + timedelta(days=7))
                 ):
                     raise vol.Invalid(
-                        "Du kannst diesen Melder höchstens sieben Tage "
+                        "Du kannst diese Warnung höchstens sieben Tage "
                         "ausblenden."
                     )
                 absicht[befund_id] = ende.isoformat() if ende else None

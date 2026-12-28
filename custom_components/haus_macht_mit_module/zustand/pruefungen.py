@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from statistics import median
 
 from . import batterien
-from .folgen import BEZEICHNUNG, ableiten, ist_melder
+from .folgen import BEZEICHNUNG, ableiten, ist_kritisch, ist_melder
 
 MESSKLASSEN = frozenset(
     {
@@ -24,6 +24,15 @@ MESSKLASSEN = frozenset(
 
 # Leftovers of deleted things. Nothing is broken, so they never raise a count.
 RESTE = frozenset({"automation_rest", "geraet_rest"})
+
+# Findings that mean "these entities cannot be reached right now".
+AUSFAELLE = frozenset({"geraet_rest", "geraet_weg", "integration_gestoert"})
+
+# The same thing under a new name once it turns out to be a leftover.
+VORGAENGER = {
+    "automation_rest": "automation_kaputt",
+    "geraet_rest": "geraet_weg",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +118,15 @@ def _befund(
     seit: datetime | None = None,
     dringend: bool = False,
     quellen: list[str] | None = None,
+    melder: set[str] | None = None,
+    haupt: set[str] | None = None,
 ) -> dict:
+    """Build a finding.
+
+    One finding can cover a hub and everything behind it. `melder` names the
+    detectors in it, so that a further one raises the alarm again. `haupt`
+    names the entities whose return means that this very thing works again.
+    """
     return {
         "id": f"{art}:{kennung}",
         "art": art,
@@ -122,6 +139,8 @@ def _befund(
         "tipp": tipp,
         "entitaeten": sorted(entitaeten),
         "_quellen": sorted(quellen or []),
+        "_melder": sorted(melder or []),
+        "_haupt": sorted(entitaeten if haupt is None else haupt),
     }
 
 
@@ -168,11 +187,35 @@ def _wurzel(
     while aktuell in bruecken:
         aktuell = bruecken[aktuell]
         if aktuell in besucht:
-            return min(besucht & ausgefallen)
+            return min(besucht & ausgefallen or {gruppe})
         besucht.add(aktuell)
         if aktuell in ausgefallen:
             wurzel = aktuell
     return wurzel
+
+
+def _melder_weg(
+    alle: list[Entitaet], ist_offen, ist_weg
+) -> list[Entitaet]:
+    """Find dead detectors on a device that still answers otherwise."""
+    return [
+        e
+        for e in alle
+        if ist_melder(e)
+        and not ist_offen(e)
+        and ist_weg(e)
+        # A renamed detector leaves its old name behind on the same device.
+        and not (
+            e.verwaist
+            and any(
+                a.klasse == e.klasse
+                and ist_melder(a)
+                and a.vorhanden
+                and a.wert not in {None, "unavailable", "unknown"}
+                for a in alle
+            )
+        )
+    ]
 
 
 def _still(
@@ -234,13 +277,16 @@ def pruefen(
             eintraege[e.eintrag_id].append(e)
 
     gesperrt = set()
+    abwartend = set()
     for integration in s.integrationen.values():
         if integration.zustand != "loaded" or integration.reauth:
             gesperrt.add(integration.id)
         if not _gestoert(integration, s.jetzt) and not (
-            integration.zustand == "setup_retry"
+            integration.zustand in {"setup_in_progress", "setup_retry"}
             and f"integration_gestoert:{integration.id}" in bekannt
         ):
+            if integration.id in gesperrt:
+                abwartend.add(integration.id)
             continue
 
         betroffen = eintraege.get(integration.id, [])
@@ -258,7 +304,13 @@ def pruefen(
         if zahl:
             text += f" {zahl} {wort} betroffen."
 
-        folgen, quellen = ableiten(s, ids) if ids else ([], set())
+        # While a login is overdue, devices often keep working for a while.
+        stumm = {
+            e.id for e in betroffen if e.wert in {None, "unavailable"}
+        }
+        folgen = ableiten(s, stumm)[0] if stumm else []
+        quellen = ableiten(s, ids)[1] if ids else []
+        melder = {e.id for e in betroffen if ist_melder(e)} & stumm
         aufnehmen(
             _befund(
                 "integration_gestoert",
@@ -269,39 +321,74 @@ def pruefen(
                 ids,
                 folge=folgen,
                 seit=integration.seit,
-                dringend=any(ist_melder(e) for e in betroffen),
+                dringend=bool(melder),
                 quellen=quellen,
+                melder=melder,
             )
         )
 
     dauer = timedelta(minutes=einstellungen["ausfall_minuten"])
-    weg = {}
-    for gruppe, alle in gruppen.items():
-        if any(e.eintrag_id in gesperrt for e in alle):
-            continue
-        mitglieder = _aussagekraeftig(alle)
-        if not mitglieder:
-            continue
-        noetig = max(dauer, timedelta(days=7)) if _oft_aus(alle) else dauer
-        schon_weg = (
-            f"geraet_weg:{gruppe}" in bekannt
-            or f"geraet_rest:{gruppe}" in bekannt
+    schon_weg = {
+        kennung
+        for b in bekannt.values()
+        if b["art"] in {"geraet_weg", "integration_gestoert"}
+        for kennung in (
+            b["entitaeten"]
+            if b["art"] == "geraet_weg"
+            else b.get("_melder", ())
         )
-        if not all(
+    }
+    schon_rest = {
+        kennung
+        for b in bekannt.values()
+        if b["art"] == "geraet_rest"
+        for kennung in b["entitaeten"]
+    }
+
+    def ist_weg(e: Entitaet, noetig: timedelta = dauer) -> bool:
+        return (
             e.wert == "unavailable"
             and e.geaendert is not None
-            and (schon_weg or s.jetzt - e.geaendert >= noetig)
-            for e in mitglieder
+            and (
+                e.id in schon_weg
+                or (e.verwaist and e.id in schon_rest)
+                or s.jetzt - e.geaendert >= noetig
+            )
+        )
+
+    def ist_offen(e: Entitaet) -> bool:
+        """Tell whether nothing can be said about it right now.
+
+        An integration that is only just reconnecting has repaired nothing
+        yet, so an outage that is already known goes on.
+        """
+        return e.eintrag_id in gesperrt and not (
+            e.eintrag_id in abwartend and e.id in schon_weg
+        )
+
+    weg = {}
+    ganz = set()
+    for gruppe, alle in gruppen.items():
+        mitglieder = _aussagekraeftig(alle)
+        noetig = max(dauer, timedelta(days=7)) if _oft_aus(alle) else dauer
+        if (
+            mitglieder
+            and not any(ist_offen(e) for e in mitglieder)
+            and all(ist_weg(e, noetig) for e in mitglieder)
         ):
-            continue
-        if all(e.domain == "automation" for e in mitglieder):
-            continue
-        weg[gruppe] = mitglieder
+            if all(e.domain == "automation" for e in mitglieder):
+                continue
+            # A detector without any state is just as silent.
+            weg[gruppe] = mitglieder + [
+                e for e in alle if ist_kritisch(e) and not e.vorhanden
+            ]
+            ganz.add(gruppe)
+        elif melder := _melder_weg(alle, ist_offen, ist_weg):
+            weg[gruppe] = melder
 
     zusammen = defaultdict(list)
-    ausgefallen = set(weg)
     for gruppe, mitglieder in weg.items():
-        wurzel = _wurzel(gruppe, ausgefallen, s.bruecken)
+        wurzel = _wurzel(gruppe, ganz, s.bruecken)
         zusammen[wurzel].extend(mitglieder)
 
     for gruppe, mitglieder in zusammen.items():
@@ -315,9 +402,20 @@ def pruefen(
             text += f" {kinder} weitere {wort} davon ab."
         titel = f"{name} ist ausgefallen"
         tipp = "Prüfe die Stromversorgung und die Verbindung."
-        # A smoke or water detector is never just a leftover.
-        rest = all(e.verwaist for e in weg[gruppe]) and not any(
-            ist_melder(e) for e in mitglieder
+        if gruppe not in ganz:
+            titel = f"Melder von {name} ist ausgefallen"
+            text = (
+                f"{name} antwortet teilweise noch, der Melder darin aber "
+                "nicht."
+            )
+            tipp = (
+                "Prüfe den Melder. Nutzt du ihn gar nicht, schalte seine "
+                "Entität in Home Assistant aus."
+            )
+        # Detectors, locks and alarms are never just a leftover, and neither
+        # is a hub as long as something behind it is really gone.
+        rest = all(e.verwaist for e in mitglieder) and not any(
+            ist_kritisch(e) for e in mitglieder
         )
         if rest:
             titel = f"{name} gibt es nicht mehr"
@@ -336,9 +434,11 @@ def pruefen(
                 ids,
                 folge=folgen,
                 raum=haupt.raum,
-                seit=max(e.geaendert for e in weg[gruppe]),
+                seit=max(e.geaendert for e in weg[gruppe] if e.geaendert),
                 dringend=any(ist_melder(e) for e in mitglieder),
                 quellen=quellen,
+                melder={e.id for e in mitglieder if ist_melder(e)},
+                haupt={e.id for e in weg[gruppe]},
             )
         )
 
@@ -349,7 +449,7 @@ def pruefen(
     )
     for gruppe, batterien_niedrig in niedrig.items():
         mitglieder = gruppen[gruppe]
-        if gruppe in weg or any(e.eintrag_id in gesperrt for e in mitglieder):
+        if gruppe in ganz or any(e.eintrag_id in gesperrt for e in mitglieder):
             continue
 
         haupt = min(
@@ -384,6 +484,22 @@ def pruefen(
             )
         )
 
+    # No reading is no new battery, so what was known stays.
+    for alt in bekannt.values():
+        gruppe = alt["id"].partition(":")[2]
+        staende = [
+            e for e in gruppen.get(gruppe, []) if e.klasse == "battery"
+        ]
+        if (
+            alt["art"] == "batterie"
+            and alt["id"] not in befunde
+            and staende
+            and all(
+                e.wert in {None, "unavailable", "unknown"} for e in staende
+            )
+        ):
+            aufnehmen(dict(alt))
+
     for e in s.entitaeten.values():
         if (
             e.domain != "sensor"
@@ -400,7 +516,11 @@ def pruefen(
         ):
             abstaende[e.id] = werte
             alt = bekannt.get(f"sensor_still:{e.id}")
-            if alt and einstellungen["still_an"] and e.wert != "unavailable":
+            if (
+                alt
+                and einstellungen["still_an"]
+                and not (e.wert == "unavailable" and e.gruppe in weg)
+            ):
                 aufnehmen(dict(alt))
             continue
 
@@ -470,6 +590,7 @@ def pruefen(
             for ziel in ziele
             if ziel in s.entitaeten
         )
+        rest = ungueltig and quelle.verwaist and not dringend
         art = BEZEICHNUNG[quelle.domain]
         titel = f"{art} „{quelle.name}“ ist kaputt"
         tipp = "Trag das richtige Gerät ein oder lösche den Teil."
@@ -500,9 +621,7 @@ def pruefen(
 
         aufnehmen(
             _befund(
-                "automation_rest"
-                if ungueltig and quelle.verwaist
-                else "automation_kaputt",
+                "automation_rest" if rest else "automation_kaputt",
                 quelle.id,
                 titel,
                 text,
@@ -519,6 +638,14 @@ def pruefen(
     return Ergebnis(befunde, liste, historie, abstaende, meldungen)
 
 
+def _neue_melder(alt: dict | None, neu: dict) -> bool:
+    """Tell whether a detector joined a finding that already existed."""
+    if alt is None:
+        return False
+    bekannt = alt.get("_melder", alt.get("entitaeten", ()))
+    return not set(neu.get("_melder", ())) <= set(bekannt)
+
+
 def abgleichen(
     daten: dict,
     aktuell: dict,
@@ -533,46 +660,75 @@ def abgleichen(
 
     for kennung, befund in aktuell.items():
         befund = dict(befund)
-        alt = vorher.get(kennung)
+        art, _, ziel = kennung.partition(":")
+        frueher = kennung
+        if kennung not in vorher and art in VORGAENGER:
+            frueher = f"{VORGAENGER[art]}:{ziel}"
+        alt = vorher.get(frueher)
         if alt and alt.get("seit") is not None:
             befund["seit"] = alt["seit"]
         if befund["seit"] is None:
             befund["seit"] = _iso(jetzt)
 
-        if kennung in daten["absicht"]:
-            bis = daten["absicht"][kennung]
+        # Whoever hid a silent hub has not agreed to miss a smoke detector.
+        neue_gefahr = befund["dringend"] and (
+            alt is None or not alt["dringend"] or _neue_melder(alt, befund)
+        )
+        if frueher in daten["absicht"] and not neue_gefahr:
+            bis = daten["absicht"][frueher]
             if bis is None or date.fromisoformat(bis) >= heute:
-                if befund["dringend"] and befund["art"] in {
-                    "geraet_weg",
-                    "integration_gestoert",
-                }:
+                if befund["dringend"]:
                     maximal = heute + timedelta(days=7)
                     if bis is None or date.fromisoformat(bis) > maximal:
                         bis = maximal.isoformat()
                 absicht[kennung] = bis
         neu[kennung] = befund
 
-    # A known gap that turns out to be a leftover has not been repaired.
-    reste = {
-        kennung.partition(":")[2]
-        for kennung, befund in neu.items()
-        if befund["art"] in RESTE
+    # Regrouping behind a hub is no new event for a detector already reported.
+    gemeldet = set(daten["gemeldet"]) & vorher.keys()
+    gemeldete_melder = {
+        melder
+        for kennung in gemeldet
+        if vorher[kennung]["art"] in AUSFAELLE
+        for melder in vorher[kennung].get(
+            "_melder", vorher[kennung]["entitaeten"]
+        )
+    }
+
+    weiter_weg = {
+        entitaet
+        for befund in neu.values()
+        if befund["art"] in AUSFAELLE
+        for entitaet in befund["entitaeten"]
     }
     for kennung, befund in vorher.items():
-        if kennung not in neu and kennung.partition(":")[2] not in reste:
-            verlauf.append(
-                {
-                    **befund,
-                    "status": "erledigt",
-                    "erledigt_am": _iso(jetzt),
-                }
-            )
+        # Leftovers were never broken, so they cannot be repaired either.
+        if kennung in neu or befund["art"] in RESTE:
+            continue
+        # The same outage under another name has not been repaired.
+        if befund["art"] in {"geraet_weg", "sensor_still"} and weiter_weg.intersection(
+            befund.get("_haupt", befund["entitaeten"])
+        ):
+            continue
+        if (
+            befund["art"] == "automation_kaputt"
+            and f"automation_rest:{kennung.partition(':')[2]}" in neu
+        ):
+            continue
+        verlauf.append(
+            {
+                **befund,
+                "status": "erledigt",
+                "erledigt_am": _iso(jetzt),
+            }
+        )
 
     grenze = jetzt - timedelta(days=90)
     verlauf = [
         befund
         for befund in verlauf
         if datetime.fromisoformat(befund["erledigt_am"]) >= grenze
+        and befund["art"] not in RESTE
     ]
     verlauf.sort(key=lambda befund: befund["erledigt_am"])
 
@@ -581,5 +737,20 @@ def abgleichen(
         "befunde": neu,
         "verlauf": verlauf[-200:],
         "absicht": absicht,
-        "gemeldet": sorted(set(daten["gemeldet"]) & neu.keys()),
+        "gemeldet": sorted(
+            kennung
+            for kennung, befund in neu.items()
+            if befund["dringend"]
+            and (
+                (
+                    kennung in gemeldet
+                    and not _neue_melder(vorher[kennung], befund)
+                )
+                or (
+                    befund["art"] in AUSFAELLE
+                    and befund.get("_melder")
+                    and gemeldete_melder.issuperset(befund["_melder"])
+                )
+            )
+        ),
     }
