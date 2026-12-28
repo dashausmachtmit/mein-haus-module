@@ -461,9 +461,20 @@ def pruefen(
         )
         art = BEZEICHNUNG[quelle.domain]
         titel = f"{art} „{quelle.name}“ ist kaputt"
+        tipp = "Trag das richtige Gerät ein oder lösche den Teil."
         if ungueltig:
             text = "Home Assistant kann sie so nicht ausführen."
             folgen = ["Sie läuft gerade gar nicht."]
+            if quelle.verwaist:
+                titel = f"Automation „{quelle.name}“ fehlt"
+                text = (
+                    "Home Assistant findet sie nicht mehr. Meist ist sie "
+                    "längst gelöscht und nur der Name ist übrig."
+                )
+                tipp = (
+                    "Brauchst du sie nicht mehr, lösch den Eintrag unter "
+                    "„Einstellungen“, „Automatisierungen & Szenen“."
+                )
         else:
             namen = ", ".join(sorted(fehler)[:5])
             if len(fehler) > 5:
@@ -478,11 +489,13 @@ def pruefen(
 
         aufnehmen(
             _befund(
-                "automation_kaputt",
+                "automation_rest"
+                if ungueltig and quelle.verwaist
+                else "automation_kaputt",
                 quelle.id,
                 titel,
                 text,
-                "Trag das richtige Gerät ein oder lösche den Teil.",
+                tipp,
                 {quelle.id, *fehler},
                 folge=folgen,
                 raum=quelle.raum,
