@@ -13,7 +13,7 @@ Vier Module für „Mein Haus“ in Home Assistant: Ansagen, Familie, Hauszustan
 
 ## Installieren
 
-Die Anleitung mit einem Knopf für HACS steht auf [dashausmachtmit.de/module](https://dashausmachtmit.de/module/).
+Die Anleitung mit einem Knopf für den Marketplace steht auf [dashausmachtmit.de/module](https://dashausmachtmit.de/module/).
 
 ## Deine Daten
 
