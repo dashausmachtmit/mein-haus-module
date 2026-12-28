@@ -1,0 +1,20 @@
+{
+  "domain": "haus_macht_mit_module",
+  "name": "Mein Haus: Module",
+  "codeowners": [
+    "@dashausmachtmit"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "haus_macht_mit",
+    "http",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/dashausmachtmit/mein-haus-module",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/dashausmachtmit/mein-haus-module/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.1.0"
+}
