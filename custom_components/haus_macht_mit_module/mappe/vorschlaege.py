@@ -177,7 +177,10 @@ def _klasse(entity) -> str:
 
 async def sammeln(hass) -> list[dict]:
     """Collect suggestions exclusively from local metadata."""
-    geraete = {g.id: g for g in dr.async_get(hass).devices}
+    register = dr.async_get(hass)
+    geraete = {
+        g.id: g for g in (*register.devices, *register.child_devices)
+    }
     entitaeten = [
         e
         for e in er.async_get(hass).entities.values()
@@ -221,7 +224,12 @@ async def sammeln(hass) -> list[dict]:
         if _klasse(entity) in {"doorbell", "doorbell_ring"}:
             hinzu("klingel", ident, name)
 
-    for ident in {g.via_device_id for g in geraete.values()}:
+    # Child devices hang on their parent, never on a hub of their own.
+    for ident in {
+        g.via_device_id
+        for g in geraete.values()
+        if not isinstance(g, dr.ChildDeviceEntry)
+    }:
         geraet = geraete.get(ident) if ident else None
         if geraet is not None and geraet.disabled_by is None:
             hinzu("bruecke", ident, _anzeige(_name(geraet)))
