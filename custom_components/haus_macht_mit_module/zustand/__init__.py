@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 
 from .melden import Meldungen, faellig
 from .pruefungen import (
+    RESTE,
     Entitaet,
     Integration,
     Schnappschuss,
@@ -287,7 +288,9 @@ class Hauszustand:
         offen = [
             befund
             for kennung, befund in self.daten["befunde"].items()
-            if sichtbar and kennung not in self.daten["absicht"]
+            if sichtbar
+            and kennung not in self.daten["absicht"]
+            and befund["art"] not in RESTE
         ]
         return {
             "eintrag_id": self.eintrag_id,
@@ -372,12 +375,12 @@ class Hauszustand:
                 wert=zustand.state if zustand else None,
                 name=name,
                 geraet_id=geraet_id,
-                geraet=ort.get("geraet")
-                or (
+                geraet=(
                     (geraet.name_by_user or geraet.name)
                     if geraet
                     else None
-                ),
+                )
+                or ort.get("geraet"),
                 raum=ort.get("raum"),
                 eintrag_id=eintrag.config_entry_id if eintrag else None,
                 plattform=eintrag.platform if eintrag else None,

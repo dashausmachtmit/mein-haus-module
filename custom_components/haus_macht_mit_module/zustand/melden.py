@@ -11,6 +11,8 @@ from datetime import datetime
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant, callback
 
+from .pruefungen import RESTE
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -98,7 +100,9 @@ class Meldungen:
         offen = [
             befund
             for kennung, befund in daten["befunde"].items()
-            if kennung not in daten["absicht"] and not befund["dringend"]
+            if kennung not in daten["absicht"]
+            and not befund["dringend"]
+            and befund["art"] not in RESTE
         ]
         if not offen:
             return

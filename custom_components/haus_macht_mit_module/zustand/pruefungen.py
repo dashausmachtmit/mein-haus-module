@@ -22,6 +22,10 @@ MESSKLASSEN = frozenset(
 )
 
 
+# Leftovers of deleted things. Nothing is broken, so they never raise a count.
+RESTE = frozenset({"automation_rest", "geraet_rest"})
+
+
 @dataclass(frozen=True, slots=True)
 class Entitaet:
     id: str
@@ -279,7 +283,10 @@ def pruefen(
         if not mitglieder:
             continue
         noetig = max(dauer, timedelta(days=7)) if _oft_aus(alle) else dauer
-        schon_weg = f"geraet_weg:{gruppe}" in bekannt
+        schon_weg = (
+            f"geraet_weg:{gruppe}" in bekannt
+            or f"geraet_rest:{gruppe}" in bekannt
+        )
         if not all(
             e.wert == "unavailable"
             and e.geaendert is not None
@@ -308,7 +315,11 @@ def pruefen(
             text += f" {kinder} weitere {wort} davon ab."
         titel = f"{name} ist ausgefallen"
         tipp = "Prüfe die Stromversorgung und die Verbindung."
-        if all(e.verwaist for e in weg[gruppe]):
+        # A smoke or water detector is never just a leftover.
+        rest = all(e.verwaist for e in weg[gruppe]) and not any(
+            ist_melder(e) for e in mitglieder
+        )
+        if rest:
             titel = f"{name} gibt es nicht mehr"
             text = "Die Integration liefert dieses Gerät nicht mehr."
             tipp = (
@@ -317,7 +328,7 @@ def pruefen(
         folgen, quellen = ableiten(s, ids)
         aufnehmen(
             _befund(
-                "geraet_weg",
+                "geraet_rest" if rest else "geraet_weg",
                 gruppe,
                 titel,
                 text,
@@ -541,8 +552,14 @@ def abgleichen(
                 absicht[kennung] = bis
         neu[kennung] = befund
 
+    # A known gap that turns out to be a leftover has not been repaired.
+    reste = {
+        kennung.partition(":")[2]
+        for kennung, befund in neu.items()
+        if befund["art"] in RESTE
+    }
     for kennung, befund in vorher.items():
-        if kennung not in neu:
+        if kennung not in neu and kennung.partition(":")[2] not in reste:
             verlauf.append(
                 {
                     **befund,
