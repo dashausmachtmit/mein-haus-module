@@ -1,0 +1,113 @@
+name: Compatibility
+
+# Tries every new Home Assistant version, betas included, before it reaches the users.
+# The house itself comes from its own repository, always in the current state.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "53 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The development version may be broken for a day without any fault of ours.
+    continue-on-error: ${{ matrix.version == 'dev' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [oldest, stable, beta, dev]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: dashausmachtmit/das-haus-macht-mit
+          path: base
+      - name: Put the house next to its modules
+        run: |
+          cp -r base/custom_components/haus_macht_mit custom_components/
+          cp -r base/tests/before_2026_12 base/tests/requirements_of.py tests/
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.14"
+          activate-environment: true
+      - name: Oldest supported version
+        if: matrix.version == 'oldest'
+        run: |
+          uv pip install homeassistant==2026.10.4
+          echo "TESTS=pytest-homeassistant-custom-component==0.13.375" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=tests/before_2026_12" >> "$GITHUB_ENV"
+      - name: Latest release
+        if: matrix.version == 'stable'
+        run: uv pip install homeassistant
+      - name: Latest beta, or the release if there is no newer beta
+        if: matrix.version == 'beta'
+        run: uv pip install "homeassistant>=2026.12.0b0"
+      - name: Development version
+        if: matrix.version == 'dev'
+        run: |
+          git clone --quiet --depth 1 https://github.com/home-assistant/core.git "$RUNNER_TEMP/core"
+          uv pip install "$RUNNER_TEMP/core"
+          echo "TESTS=$RUNNER_TEMP/core $RUNNER_TEMP/core/packages/pytest-homeassistant" >> "$GITHUB_ENV"
+      - name: Test tools, frontend and other parts that belong to this version
+        run: |
+          version=$(python -c "from homeassistant.const import __version__; print(__version__)")
+          limits=$(python -c "import homeassistant; print(homeassistant.__path__[0])")/package_constraints.txt
+          echo "Home Assistant $version"
+          python tests/requirements_of.py automation script websocket_api file_upload http frontend panel_custom tts media_player calendar todo > "$RUNNER_TEMP/parts.txt"
+          uv pip install ${TESTS:-homeassistant==$version pytest-homeassistant==$version} -r "$RUNNER_TEMP/parts.txt" -c "$limits"
+      - run: python -m pytest -q --tb=short
+
+  browser:
+    name: Browser (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [stable, beta]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: dashausmachtmit/das-haus-macht-mit
+          path: base
+      - name: Put the house next to its modules
+        run: |
+          cp -r base/custom_components/haus_macht_mit custom_components/
+          cp -r base/tests/before_2026_12 base/tests/requirements_of.py tests/
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.14"
+          activate-environment: true
+      - run: uv pip install "homeassistant${{ matrix.version == 'beta' && '>=2026.12.0b0' || '' }}"
+      - run: uv pip install playwright
+      - run: playwright install --with-deps chromium
+      - run: python base/tests/browser/run.py browser-result
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: browser-${{ matrix.version }}
+          path: browser-result
+
+  keep-alive:
+    name: Keep the daily run switched on
+    # GitHub switches off scheduled runs after 60 days without a change.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/compatibility.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
